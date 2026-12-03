@@ -2,9 +2,10 @@
 # Repository checks, run by CI (.github/workflows/validate.yaml) and locally: hack/validate.sh
 #  1. every kustomization builds (Components only build through what includes them)
 #  2. every Application path exists; every ApplicationSet directory pattern matches something
-#  3. the Windows build templates render for every winXX/base/os.env: valid XML/YAML, no
+#  3. the example environment: ISO URLs, registry push (windows/push) and import (windows/import)
+#  4. the Windows build templates render for every winXX/base/os.env: valid XML/YAML, no
 #     placeholders left
-#  4. shellcheck on the build script (skipped if shellcheck is not installed)
+#  5. shellcheck on the build script (skipped if shellcheck is not installed)
 # Needs bash, python3 with PyYAML, and kustomize (or oc/kubectl; set KUSTOMIZE to override).
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -67,6 +68,33 @@ for env in sorted(glob.glob('win*/base/os.env')):
         if not u.startswith(base + '/windows/'): print(f'FAIL: {o}: ISO URL {u} does not start with {base}/windows/'); bad = 1
         else: sets += 1
 print(f'{apps} Applications checked; {sets} example environment ISO URLs use ISO_BASE_URL')
+
+# Registry push and import: the example overlays pass IMAGE_REPOSITORY to the Job and the CronJob
+# (windows/push), and examples/import has one DataImportCron template per version whose name, size
+# and image match its os.env (windows/import)
+repo = yaml.safe_load(open('examples/environment/settings/settings.yaml'))['data']['IMAGE_REPOSITORY']
+def run(path): return [d for d in yaml.safe_load_all(subprocess.run(os.environ['KUSTOMIZE'].split() + [path],
+                       capture_output=True, text=True).stdout) if d]
+pushes = 0
+for o in sorted(glob.glob('examples/environment/overlays/*')):
+    for d in run(o):
+        pod = {'Job': lambda d: d['spec']['template'], 'CronJob': lambda d: d['spec']['jobTemplate']['spec']['template']}.get(d['kind'])
+        if not pod: continue
+        env = {e['name']: e.get('value') for e in pod(d)['spec']['containers'][0].get('env', [])}
+        if env.get('PUSH_REPOSITORY') != repo: print(f"FAIL: {o}: {d['kind']} PUSH_REPOSITORY is {env.get('PUSH_REPOSITORY')}, not {repo}"); bad = 1
+        else: pushes += 1
+hco = [d for d in run('examples/import') if d['kind'] == 'HyperConverged']
+dicts = {t['spec']['managedDataSource']: t for t in hco[0]['spec']['dataImportCronTemplates']} if hco else {}
+for env in sorted(glob.glob('win*/base/os.env')):
+    kv = dict(l.split('=', 1) for l in open(env).read().splitlines() if l and not l.startswith('#'))
+    b = kv['BOOT_SOURCE']; t = dicts.pop(b, None)
+    if not t: print(f'FAIL: windows/import has no DataImportCron template for {b}'); bad = 1; continue
+    ts = t['spec']['template']['spec']
+    if t['metadata']['name'] != f'{b}-image-cron': print(f"FAIL: windows/import: {t['metadata']['name']} should be {b}-image-cron"); bad = 1
+    if ts['storage']['resources']['requests']['storage'] != kv['DISK_SIZE']: print(f'FAIL: windows/import: {b} storage is not DISK_SIZE {kv["DISK_SIZE"]}'); bad = 1
+    if ts['source']['registry']['url'] != f'docker://{repo}/{b}:latest': print(f"FAIL: windows/import: {b} url {ts['source']['registry']['url']}"); bad = 1
+for b in dicts: print(f'FAIL: windows/import: template for {b}, which has no winXX/base'); bad = 1
+print(f'{pushes} Jobs/CronJobs push to IMAGE_REPOSITORY; {len(hco and hco[0]["spec"]["dataImportCronTemplates"])} DataImportCron templates import from it')
 sys.exit(bad)
 PY
 
@@ -81,13 +109,17 @@ for env in win*/base/os.env; do
     TARGET_DV=\$BOOT_SOURCE; SOURCE_NS=openshift-virtualization-os-images; SOURCE_PVC=\$BOOT_SOURCE-2026-12
     VERIFY_NAME=windows-\$OS-verify; VERIFY_SECRET=\$VERIFY_NAME-userdata
     VERIFY_SOURCE_NS=kubevirt-gitops; VERIFY_SOURCE_PVC=\$NAME-rootdisk
+    PUSH_NAME=windows-\$OS-push; PUSH_REF=registry.example/kubevirt-windows/\$BOOT_SOURCE:2026-12; PUSH_SECRET=windows-image-push
+    QEMU_IMG_IMAGE=registry.example/virt-launcher:test; CLI_IMAGE=registry.example/ose-cli:test
     PRODUCT_KEY=\${PRODUCT_KEY:-}; WU_MAX_ROUNDS=\${WU_MAX_ROUNDS:-8}
     [ \"\$BOOT_SOURCE\" = '$o' ] || { echo \"BOOT_SOURCE \$BOOT_SOURCE does not match directory $o\"; exit 1; }
     source '$TMP/fns.sh'; check_params
     render $B/autounattend.xml '$TMP/$o/autounattend.xml'
     render $B/windows-install-vm.yaml '$TMP/$o/vm.yaml'
     render $B/windows-verify-vm.yaml '$TMP/$o/verify-vm.yaml'
-    render $B/clone-boot-source.yaml '$TMP/$o/clone.yaml'" || { err "$o: rendering failed"; continue; }
+    render $B/clone-boot-source.yaml '$TMP/$o/clone.yaml'
+    SOURCE_BLOCK=true render $B/push-image.yaml '$TMP/$o/push-block.yaml'
+    SOURCE_BLOCK=false render $B/push-image.yaml '$TMP/$o/push-fs.yaml'" || { err "$o: rendering failed"; continue; }
   python3 - "$TMP/$o" "$o" <<'PY' || err "$o: rendered templates are invalid"
 import sys, yaml, xml.etree.ElementTree as ET
 d, o = sys.argv[1:]
@@ -101,6 +133,13 @@ assert vm['kind'] == 'VirtualMachine' and cl['kind'] == 'DataVolume' and ck['kin
 assert ('tpm' in vm['spec']['template']['spec']['domain']['devices']) == \
        ('tpm' in ck['spec']['template']['spec']['domain']['devices']), 'TPM differs between build and check VM'
 assert cl['metadata']['name'] == o, cl['metadata']['name']
+# Push Pod: the source PVC as a block device or a mounted filesystem, never both
+for f, block in (('push-block', True), ('push-fs', False)):
+    pvc, pod = list(yaml.safe_load_all(open(f'{d}/{f}.yaml')))
+    assert pvc['kind'] == 'PersistentVolumeClaim' and pod['kind'] == 'Pod', f
+    c = pod['spec']['initContainers'][0]
+    assert ('volumeDevices' in c) == block and any(m['name'] == 'source' for m in c['volumeMounts']) != block, f"{f}: source volume"
+    assert pod['spec']['volumes'][1]['persistentVolumeClaim']['claimName'] == pvc['metadata']['name'], f"{f}: scratch PVC"
 nic = vm['spec']['template']['spec']['domain']['devices']['interfaces'][0]['model']
 print(f"{o}: {md.find('u:Key', ns).text}={md.find('u:Value', ns).text}, VM {vm['metadata']['name']}, NIC {nic}, boot source {o}")
 PY

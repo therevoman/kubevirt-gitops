@@ -125,12 +125,51 @@ EOF
 
 The next monthly rebuild publishes a new build again; suspend the CronJob to stay on the old one.
 
+## Registry push
+
+With the `windows/push` Component (an environment setting `IMAGE_REPOSITORY`, see
+[Build once, import everywhere](../../README.md#build-once-import-everywhere)), `install.sh` also
+pushes builds to `<IMAGE_REPOSITORY>/<BOOT_SOURCE>`:
+
+- **A new build** is pushed as `:<YYYY-MM>` once it is published, over an existing tag of that
+  month, and `:latest` moves to it.
+- **No new build** (the Job finds the boot source, or the CronJob finds this month's build): the
+  newest dated build is pushed if the registry doesn't have its tag. A boot source published
+  before dated builds existed is pushed under the month its PVC was created. This is how the
+  first sync after turning the push on fills the registry.
+- **Push only:** `oc create job --from=cronjob/windows-11-rebuild windows-11-push-now -n kubevirt-gitops`
+  (the Job name must contain `-push-`) pushes the newest build again, even if the tag exists.
+
+The push runs in Pod `windows-<OS>-push` in `openshift-virtualization-os-images`, next to the
+build PVCs (`push-image.yaml`):
+
+1. `convert` (virt-launcher image, for `qemu-img`; `QEMU_IMG_IMAGE` overrides it) converts the
+   disk to a compressed qcow2 at `/disk/disk.qcow2`, owned by 107 like every containerDisk, and
+   packs it as one gzipped layer, on a scratch PVC of `DISK_SIZE`.
+2. `push` (the Job's ose-cli image) creates the image from scratch with `oc image append`.
+
+The Job then tags `:latest` with `oc image mirror`, deletes the Pod and the scratch PVC, and logs
+the time. A failed push fails the Job (the boot source on this cluster is already published) and
+leaves the Pod and the scratch PVC for debugging; the next push replaces them.
+
+Credentials: a robot account with write access to the repository, as Secret `windows-image-push`
+in `openshift-virtualization-os-images` on the building cluster. Not in git:
+
+```
+oc create secret generic windows-image-push -n openshift-virtualization-os-images \
+  --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=<robot account>-auth.json
+```
+
+The Job reads it for its own `oc image` calls and mounts it into the push Pod; its Role allows
+`get` on that one Secret only.
+
 ## Templates
 
-`install.sh` renders `windows-install-vm.yaml`, `windows-verify-vm.yaml`, `clone-boot-source.yaml`
-and `autounattend.xml`.
+`install.sh` renders `windows-install-vm.yaml`, `windows-verify-vm.yaml`, `clone-boot-source.yaml`,
+`push-image.yaml` and `autounattend.xml`.
 It replaces each at-sign placeholder with the parameter of that name and keeps or drops the lines
-between `IF_<BLOCK>`/`END_<BLOCK>` markers (`TPM`, `DESKTOP`, `PRODUCT_KEY`). Rendering fails if
+between `IF_<BLOCK>`/`END_<BLOCK>` markers (`TPM`, `DESKTOP`, `PRODUCT_KEY`, `SOURCE_BLOCK`,
+`SOURCE_FILESYSTEM`). Rendering fails if
 any placeholder is left. Don't write a marker name inside an ordinary comment: `install.sh` would
 treat it as a block boundary.
 

@@ -29,16 +29,19 @@ On an OpenShift cluster with OpenShift Virtualization and OpenShift GitOps:
    `os-images.kubevirt.io:edit` too: Kubernetes only lets it bind roles whose permissions it holds.
 3. Deploy the boot sources from your environment's config repository, which holds the overlays
    and the ApplicationSet (see [Deploying from a config repo](#deploying-from-a-config-repo)).
+   Or build them on one cluster only and import the images everywhere else: steps 1 and 2 are
+   then only needed on the building cluster (see [Build once, import everywhere](#build-once-import-everywhere)).
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
 | [windows/build](windows/build) | Shared Windows boot-source build (Kustomize Component) |
+| `windows/environment`, `windows/push`, `windows/import` | Components an environment includes: ISO server, registry push of each build, import from that registry instead of building |
 | `win10`, `win11`, `win2k16`, `win2k19`, `win2k22`, `win2k25` | One Windows version each: build parameters (`base/`); environments add their overlays from a config repo |
 | [datavolumes](datavolumes) | Fedora and CentOS Stream cloud-image DataVolumes |
 | [vms](vms) | Demo Fedora and CentOS VMs cloned from DataSources |
-| [examples](examples) | VirtualMachinePool demos and a Windows example VM per version and an example environment (`examples/environment`) |
+| [examples](examples) | VirtualMachinePool demos, a Windows example VM per version, an example building environment (`examples/environment`) and an importing one (`examples/import`) |
 | [gitopsservice](gitopsservice) | OpenShift GitOps settings: Argo CD health checks, namespace label, controller memory, infra placement |
 | [docs](docs) | [Architecture review and improvement tracker](docs/architecture-review.md), [fork survey](docs/upstream-fork-survey.md) |
 
@@ -202,3 +205,45 @@ History: the per-cluster branches (`sno`, `ocs`, `ocs-old`, `bm`, `win2k22`) wer
 Those clusters came to share every setting, and their overlays moved to a config repository.
 
 Don't create a branch.
+
+## Build once, import everywhere
+
+A Windows build takes hours per version and needs the install ISOs. One environment can build and
+push the images to a container registry instead, and every other cluster imports them:
+
+```
+building cluster                                    registry                  importing clusters
+winXX/base + windows/environment + windows/push --> <repo>/win11:2026-11  --> windows/import:
+  each verified build is pushed as a containerDisk   <repo>/win11:latest       DataImportCron per version,
+  (compressed qcow2), :latest moves to it                                      DataSource win11 -> newest import
+```
+
+- **Building environment:** add `windows/push` to every overlay (after `windows/environment`)
+  and `IMAGE_REPOSITORY` (e.g. `quay.example.com/kubevirt-windows`, no scheme or tag) to its
+  settings, then create the push Secret on that cluster (windows/build/README.md, "Registry
+  push"). On the next sync each version pushes its current build if the registry doesn't have it.
+  Every later build is pushed when it is published.
+- **Importing environment:** a single kustomization with its settings (`IMAGE_REPOSITORY`) and
+  `windows/import`. It renders one partial `HyperConverged` holding a DataImportCron template per
+  version. SSP turns them into DataImportCrons that check `:latest` daily, import a new digest,
+  point the DataSource (`win11`, ...) at it and keep the previous import for rollback: the same
+  mechanism as the RHEL boot sources. No build Job, ISO, `kubevirt-gitops` namespace or Argo CD
+  health checks are needed there. [examples/import](examples/import) is a complete example.
+
+Importing clusters pull with the node's global pull secret (`pullMethod: node`), so the cluster
+pull secret needs read access to the repository. Nodes keep the image in their container storage
+until image garbage collection removes it, about the qcow2's size per version.
+
+Apply the import with server-side apply, so only `spec.dataImportCronTemplates` changes:
+`oc apply --server-side --force-conflicts -k <environment>` (`--force-conflicts` takes the field
+over from whoever created the empty list, usually the console or the installer). Under Argo CD,
+the manifest's annotations already ask for server-side apply, and forbid deleting or pruning the
+HyperConverged. The default `openshift-gitops` instance needs `patch` on `hyperconvergeds`; check
+with `oc auth can-i patch hyperconvergeds.hco.kubevirt.io -n openshift-cnv
+--as=system:serviceaccount:openshift-gitops:openshift-gitops-argocd-application-controller`.
+That list is atomic: this manifest owns all of it, so add a cluster's own custom templates to it
+with a patch, or they are removed. Red Hat's templates (RHEL, Fedora, ...) are not in that list
+and are not affected.
+
+To roll every importing cluster back, point `:latest` at an earlier build:
+`oc image mirror <repo>/win11:2026-10 <repo>/win11:latest`. They import it at the next daily check.

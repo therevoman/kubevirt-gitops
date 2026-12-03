@@ -279,3 +279,29 @@ The plan, in order:
     ProductName); `version` and `kernelRelease` are correct (Windows 11, build 26200).
 - [x] **E5 Per-directory READMEs** for `windows/build` (parameters, how to add a version),
   `examples/` and `vms/`.
+- [ ] **E6 Build once, import everywhere** (2026-12-02). Builds are slow and need the ISOs, and
+  every cluster built the same images. Now one environment builds and pushes, the others import:
+  - `windows/push` (Component, building environment): `install.sh` pushes each new build as a
+    containerDisk `<IMAGE_REPOSITORY>/<boot source>:<YYYY-MM>` and moves `:latest`. If there is no
+    new build to make, it pushes the current one when the registry lacks it, so the first sync
+    fills the registry. Pod `windows-<OS>-push` (`push-image.yaml`): `qemu-img` from the
+    virt-launcher image makes a compressed qcow2, and `oc image append` pushes it from scratch.
+    Credentials: Secret `windows-image-push` (robot account), created by hand.
+  - `windows/import` (Component, importing environments): a partial `HyperConverged` with one
+    DataImportCron template per version (`pullMethod: node`, daily digest check, 2 imports kept),
+    applied with server-side apply. SSP hands the Windows DataSources to the DataImportCrons, as
+    for the RHEL boot sources. `v1beta1` keeps it working on CNV 4.22 and 5.0.
+  - Chosen over pulling from snok through VirtualMachineExport, or an HTTP copy on the NAS: both
+    would need custom update logic on every importing cluster, and the export also needs snok up
+    and a token on each cluster.
+  - `hack/validate.sh` checks that the example overlays pass `IMAGE_REPOSITORY` to the Job and
+    CronJob, and that `examples/import` has one template per version with that version's
+    `DISK_SIZE`. It also renders the push Pod for block and filesystem sources.
+  - [x] Server dry run of `examples/import` on ocs (CNV 5.0) and sno (CNV 4.22): accepted. Both
+    had an empty `dataImportCronTemplates` list owned by another field manager, hence
+    `--force-conflicts`.
+  - [x] Push Pod on snok (2026-12-02, `win2k22-2026-11`, 60 GiB block PVC), with a listing in
+    place of the push: it ran under `restricted-v2` and read the block device. qcow2 12G in 4 min,
+    gzipped layer 11G in 6 more, `disk/disk.qcow2` owned 107:107.
+  - [ ] Not yet checked: a real push from snok, an import on ocs or sno, and that SSP leaves the
+    DataSource to the DataImportCron.

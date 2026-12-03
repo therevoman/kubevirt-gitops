@@ -1,0 +1,136 @@
+# Partial HyperConverged: only spec.dataImportCronTemplates, applied with server-side apply so the
+# rest of the resource is untouched. One template per Windows version (keep in step with winXX/base;
+# hack/validate.sh checks the names and sizes against each os.env).
+#  - url: <IMAGE_REPOSITORY>/<boot source>:latest; windows/import replaces registry.example.com.
+#  - pullMethod node: the node pulls the image with the cluster's global pull secret, so that
+#    secret needs read access to the repository. No Secret in the namespace.
+#  - schedule: a daily digest check (UTC). A new import only happens when :latest moved.
+#  - importsToKeep 2: the newest import is the boot source; the one before stays for rollback.
+#  - storage: the version's DISK_SIZE; the templates clone this size.
+# The list is atomic: whoever applies it owns all of it. A cluster that has its own custom
+# templates must add them to this list (a patch in its environment), or they are removed.
+apiVersion: hco.kubevirt.io/v1beta1
+kind: HyperConverged
+metadata:
+  name: kubevirt-hyperconverged
+  namespace: openshift-cnv
+  annotations:
+    # Never delete or prune the cluster's HyperConverged, whatever happens to the Application
+    argocd.argoproj.io/sync-options: Delete=false,Prune=false,ServerSideApply=true
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+spec:
+  dataImportCronTemplates:
+  - metadata:
+      name: win10-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win10
+      schedule: "0 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win10:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 60Gi
+  - metadata:
+      name: win11-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win11
+      schedule: "10 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win11:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 64Gi
+  - metadata:
+      name: win2k16-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win2k16
+      schedule: "20 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win2k16:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 60Gi
+  - metadata:
+      name: win2k19-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win2k19
+      schedule: "30 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win2k19:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 60Gi
+  - metadata:
+      name: win2k22-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win2k22
+      schedule: "40 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win2k22:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 60Gi
+  - metadata:
+      name: win2k25-image-cron
+      annotations:
+        cdi.kubevirt.io/storage.bind.immediate.requested: "true"
+    spec:
+      managedDataSource: win2k25
+      schedule: "50 4 * * *"
+      garbageCollect: Outdated
+      importsToKeep: 2
+      template:
+        spec:
+          source:
+            registry:
+              url: docker://registry.example.com/win2k25:latest
+              pullMethod: node
+          storage:
+            resources:
+              requests:
+                storage: 60Gi

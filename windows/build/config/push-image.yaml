@@ -1,0 +1,112 @@
+# Rendered by install.sh (push_image) when PUSH_REPOSITORY is set: pushes a build PVC to the
+# registry as a containerDisk image, @PUSH_REF@ (the Job then tags it :latest).
+#  1. convert (virt-launcher image, for qemu-img): the disk -> compressed qcow2 at /disk/disk.qcow2,
+#     owned by 107 (qemu) as KubeVirt expects, packed as one gzipped layer.
+#  2. push (the Job's ose-cli image): oc image append, from scratch, with Secret @PUSH_SECRET@.
+# Both run in the os-images namespace, next to the build PVCs. The scratch PVC holds the qcow2 and
+# the layer (each well under DISK_SIZE) and is deleted with the Pod.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: @PUSH_NAME@-scratch
+  namespace: openshift-virtualization-os-images
+  labels:
+    app: @PUSH_NAME@
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  resources:
+    requests:
+      storage: @DISK_SIZE@
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: @PUSH_NAME@
+  namespace: openshift-virtualization-os-images
+  labels:
+    app: @PUSH_NAME@
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  activeDeadlineSeconds: 14400      # 4h; a push normally takes 20-60 minutes
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+  - name: convert
+    image: @QEMU_IMG_IMAGE@
+    command: ["/bin/bash", "-c"]
+    args:
+    - |
+      set -euo pipefail
+      src=/dev/source; [ -b "$src" ] || src=/source/disk.img
+      mkdir -p /work/layer/disk
+      echo "$(date -u +%H:%M:%S) converting $src ($(qemu-img info -f raw --output=human "$src" | sed -n 's/^virtual size: //p'))"
+      qemu-img convert -f raw -O qcow2 -c -m 8 -W "$src" /work/layer/disk/disk.qcow2
+      echo "$(date -u +%H:%M:%S) qcow2: $(du -h /work/layer/disk/disk.qcow2 | cut -f1); packing the layer"
+      tar -C /work/layer --owner=107 --group=107 --numeric-owner -cf - disk | gzip -1 > /work/layer.tar.gz
+      rm -rf /work/layer
+      echo "$(date -u +%H:%M:%S) layer: $(du -h /work/layer.tar.gz | cut -f1)"
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
+    resources:
+      requests: {cpu: "1", memory: 1Gi}
+      limits: {memory: 4Gi}
+@IF_SOURCE_BLOCK@
+    volumeDevices:
+    - name: source
+      devicePath: /dev/source
+    volumeMounts:
+    - name: work
+      mountPath: /work
+@END_SOURCE_BLOCK@
+@IF_SOURCE_FILESYSTEM@
+    volumeMounts:
+    - name: source
+      mountPath: /source
+      readOnly: true
+    - name: work
+      mountPath: /work
+@END_SOURCE_FILESYSTEM@
+  containers:
+  - name: push
+    image: @CLI_IMAGE@
+    command: ["/bin/bash", "-c"]
+    args:
+    - |
+      set -euo pipefail
+      echo "$(date -u +%H:%M:%S) pushing @PUSH_REF@"
+      oc image append --registry-config=/push/.dockerconfigjson --to=@PUSH_REF@ \
+        --image='{"architecture":"amd64","os":"linux"}' /work/layer.tar.gz
+      echo "$(date -u +%H:%M:%S) pushed @PUSH_REF@"
+    env:
+    - name: HOME
+      value: /work
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {memory: 2Gi}
+    volumeMounts:
+    - name: work
+      mountPath: /work
+    - name: push-secret
+      mountPath: /push
+      readOnly: true
+  volumes:
+  - name: source
+    persistentVolumeClaim:
+      claimName: @SOURCE_PVC@
+      readOnly: true
+  - name: work
+    persistentVolumeClaim:
+      claimName: @PUSH_NAME@-scratch
+  - name: push-secret
+    secret:
+      secretName: @PUSH_SECRET@

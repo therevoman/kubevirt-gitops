@@ -1,0 +1,45 @@
+# Registry push, for the environment that builds the boot sources: every verified build is also
+# pushed as a containerDisk image <IMAGE_REPOSITORY>/<boot source>:<YYYY-MM>, and :latest moves to
+# it. Other environments import those images with windows/import instead of building.
+#
+# Include it after windows/environment, in every overlay of the building environment. It reads
+# IMAGE_REPOSITORY from ConfigMap windows-environment-settings:
+#
+#   data:
+#     IMAGE_REPOSITORY: quay.example.com/kubevirt-windows   # no scheme, no tag
+#
+# The push credentials are a Secret you create on the building cluster (not in git):
+#   oc create secret generic windows-image-push -n openshift-virtualization-os-images \
+#     --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=<robot account auth file>
+# Details: windows/build/README.md, "Registry push".
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+# windows/build copied the Job's pod template into the CronJob before this runs, so both get the
+# variable (install.sh reads PUSH_REPOSITORY).
+patches:
+- target:
+    kind: Job
+  patch: |-
+    - op: add
+      path: /spec/template/spec/containers/0/env/-
+      value: {name: PUSH_REPOSITORY, value: FROM-IMAGE-REPOSITORY}
+- target:
+    kind: CronJob
+  patch: |-
+    - op: add
+      path: /spec/jobTemplate/spec/template/spec/containers/0/env/-
+      value: {name: PUSH_REPOSITORY, value: FROM-IMAGE-REPOSITORY}
+replacements:
+- source:
+    kind: ConfigMap
+    name: windows-environment-settings
+    fieldPath: data.IMAGE_REPOSITORY
+  targets:
+  - select:
+      kind: Job
+    fieldPaths:
+    - spec.template.spec.containers.[name=ose-cli].env.[name=PUSH_REPOSITORY].value
+  - select:
+      kind: CronJob
+    fieldPaths:
+    - spec.jobTemplate.spec.template.spec.containers.[name=ose-cli].env.[name=PUSH_REPOSITORY].value
