@@ -279,7 +279,7 @@ The plan, in order:
     ProductName); `version` and `kernelRelease` are correct (Windows 11, build 26200).
 - [x] **E5 Per-directory READMEs** for `windows/build` (parameters, how to add a version),
   `examples/` and `vms/`.
-- [ ] **E6 Build once, import everywhere** (2026-12-02). Builds are slow and need the ISOs, and
+- [x] **E6 Build once, import everywhere** (2026-12-02). Builds are slow and need the ISOs, and
   every cluster built the same images. Now one environment builds and pushes, the others import:
   - `windows/push` (Component, building environment): `install.sh` pushes each new build as a
     containerDisk `<IMAGE_REPOSITORY>/<boot source>:<YYYY-MM>` and moves `:latest`. If there is no
@@ -303,5 +303,14 @@ The plan, in order:
   - [x] Push Pod on snok (2026-12-02, `win2k22-2026-11`, 60 GiB block PVC), with a listing in
     place of the push: it ran under `restricted-v2` and read the block device. qcow2 12G in 4 min,
     gzipped layer 11G in 6 more, `disk/disk.qcow2` owned 107:107.
-  - [ ] Not yet checked: a real push from snok, an import on ocs or sno, and that SSP leaves the
-    DataSource to the DataImportCron.
+  - [x] Real run (2026-12-03/04): snok pushed all six images to Quay (5-15 GB each, 13-42 min per
+    version). sno (CNV 4.22) imported all six and ocs (CNV 5.0) four; SSP handed those DataSources
+    to the DataImportCrons.
+  - Findings from that run:
+    - A robot account cannot create repositories unless a team gives it the Creator role, so
+      create them first or grant that role.
+    - SSP skips a version whose DataSource is already backed by an existing PVC of the same name
+      (ocs: old `win2k19` and `win2k22`); delete that PVC to switch the version to the import.
+    - One upload was stored corrupt by the registry (blob digest mismatch, pulls failed with
+      "invalid deflate data"); `windows-<v>-push-now` pushed it again. The push does not verify
+      the stored blob.
