@@ -230,11 +230,15 @@ winXX/base + windows/environment + windows/push --> <repo>/win11:2026-11  --> wi
   mechanism as the RHEL boot sources. No build Job, ISO, `kubevirt-gitops` namespace or Argo CD
   health checks are needed there. [examples/import](examples/import) is a complete example.
 
+SSP only hands a DataSource to its DataImportCron when no PVC of the DataSource's own name exists
+in `openshift-virtualization-os-images`: delete an old locally built `win2k22` PVC (or DataVolume)
+to switch that version to the import.
+
 Importing clusters pull with the node's global pull secret (`pullMethod: node`), so the cluster
 pull secret needs read access to the repository. Nodes keep the image in their container storage
 until image garbage collection removes it, about the qcow2's size per version.
 
-Apply the import with server-side apply, so only `spec.dataImportCronTemplates` changes:
+Apply the import with server-side apply, so only `spec.workloadSources.dataImportCronTemplates` changes:
 `oc apply --server-side --force-conflicts -k <environment>` (`--force-conflicts` takes the field
 over from whoever created the empty list, usually the console or the installer). Under Argo CD,
 the manifest's annotations already ask for server-side apply, and forbid deleting or pruning the

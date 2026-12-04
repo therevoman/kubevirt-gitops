@@ -12,7 +12,7 @@
 #     IMAGE_REPOSITORY: quay.example.com/kubevirt-windows   # no scheme, no tag
 #
 # examples/import is a complete example. Read "Importing from a registry" in the top-level README
-# first: this owns the whole spec.dataImportCronTemplates list of the cluster's HyperConverged.
+# first: this owns the whole spec.workloadSources.dataImportCronTemplates list of the cluster's HyperConverged.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
@@ -29,4 +29,4 @@ replacements:
       delimiter: /
       index: 2                      # docker: / / <IMAGE_REPOSITORY> / <boot source>:latest
     fieldPaths:
-    - spec.dataImportCronTemplates.*.spec.template.spec.source.registry.url
+    - spec.workloadSources.dataImportCronTemplates.*.spec.template.spec.source.registry.url
