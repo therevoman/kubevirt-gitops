@@ -1,2 +1,4 @@
 # Registry credentials (robot account auth files)
 kubevirt-reader.json
+__pycache__/
+.*_history

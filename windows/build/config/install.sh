@@ -108,13 +108,15 @@ in_registry() { oc image info --registry-config=/tmp/push/.dockerconfigjson "$1"
 push_image() {  # <PVC in IMAGES_NS> <tag>: push it as <PUSH_REPOSITORY>/<BOOT_SOURCE>:<tag>, then tag :latest
   local repo=$PUSH_REPOSITORY/$BOOT_SOURCE phase="" t0
   registry_auth
-  PUSH_REF=$repo:$2 SOURCE_PVC=$1
+  # The Pod pushes to :candidate. :<tag> and :latest, which other clusters and later runs read,
+  # only move once the registry's stored copy is verified.
+  PUSH_REF=$repo:candidate SOURCE_PVC=$1
   SOURCE_BLOCK=$([ "$(oc get pvc "$1" -n $IMAGES_NS -o jsonpath='{.spec.volumeMode}')" = Block ] && echo true || echo false)
   # A Pod left by an earlier failed push is replaced
   oc delete pod,pvc -n $IMAGES_NS -l app=$PUSH_NAME --ignore-not-found --wait=true >/dev/null
   render push-image.yaml /tmp/push-image.yaml
   oc apply -f /tmp/push-image.yaml >/dev/null || { log "FAILED: cannot create Pod $IMAGES_NS/$PUSH_NAME"; exit 1; }
-  log "Pushing $IMAGES_NS/$1 to $PUSH_REF (Pod $IMAGES_NS/$PUSH_NAME; 20-60 min)"
+  log "Pushing $IMAGES_NS/$1 to $repo:$2 (Pod $IMAGES_NS/$PUSH_NAME; 20-60 min)"
   t0=$(date +%s)
   until [ "$phase" = Succeeded ] || [ "$phase" = Failed ]; do
     sleep 30; phase=$(oc get pod $PUSH_NAME -n $IMAGES_NS -o jsonpath='{.status.phase}' 2>/dev/null)
@@ -122,14 +124,25 @@ push_image() {  # <PVC in IMAGES_NS> <tag>: push it as <PUSH_REPOSITORY>/<BOOT_S
   oc logs $PUSH_NAME -n $IMAGES_NS -c convert 2>/dev/null | sed 's/^/  push: /'
   oc logs $PUSH_NAME -n $IMAGES_NS -c push 2>/dev/null | grep -v -i 'uploading\|^ *$' | tail -5 | sed 's/^/  push: /'
   if [ "$phase" != Succeeded ]; then
-    log "FAILED: push of $1 to $PUSH_REF; Pod $IMAGES_NS/$PUSH_NAME is left for debugging."
+    log "FAILED: push of $1 to $repo:$2; Pod $IMAGES_NS/$PUSH_NAME is left for debugging."
     log "  Retry: oc create job --from=cronjob/windows-$OS-rebuild windows-$OS-push-now -n $NS"
     exit 1
   fi
   oc delete pod,pvc -n $IMAGES_NS -l app=$PUSH_NAME --wait=false >/dev/null
-  oc image mirror --registry-config=/tmp/push/.dockerconfigjson "$PUSH_REF" "$repo:latest" >/dev/null 2>&1 \
-    || { log "FAILED: pushed $PUSH_REF, but could not tag it $repo:latest"; exit 1; }
-  log "Pushed $PUSH_REF in $((($(date +%s) - t0) / 60)) min; $repo:latest now points to it"
+  # A registry can accept an upload and store it damaged: download it and compare the checksums
+  log "Verifying the registry's copy of $PUSH_REF (a full download)"
+  local out rc
+  out=$(python3 /scripts/verify-image.py /tmp/push/.dockerconfigjson "$PUSH_REF" 2>&1); rc=$?
+  printf '%s\n' "$out" | sed 's/^/  /'
+  if [ $rc != 0 ]; then
+    log "FAILED: $PUSH_REF is damaged in the registry; $repo:$2 and $repo:latest were not moved."
+    log "  Retry: oc create job --from=cronjob/windows-$OS-rebuild windows-$OS-push-now -n $NS"
+    exit 1
+  fi
+  oc image mirror --registry-config=/tmp/push/.dockerconfigjson "$PUSH_REF" "$repo:$2" >/dev/null 2>&1 \
+    && oc image mirror --registry-config=/tmp/push/.dockerconfigjson "$PUSH_REF" "$repo:latest" >/dev/null 2>&1 \
+    || { log "FAILED: pushed and verified $PUSH_REF, but could not tag it $repo:$2 and $repo:latest"; exit 1; }
+  log "Pushed $repo:$2 in $((($(date +%s) - t0) / 60)) min, verified; $repo:latest now points to it"
 }
 push_current() {  # the newest build (or the boot source itself) unless the registry has it (MODE=push: always)
   local src tag

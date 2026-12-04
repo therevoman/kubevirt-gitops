@@ -1,5 +1,5 @@
 # Rendered by install.sh (push_image) when PUSH_REPOSITORY is set: pushes a build PVC to the
-# registry as a containerDisk image, @PUSH_REF@ (the Job then tags it :latest).
+# registry as a containerDisk image, @PUSH_REF@ (:candidate; the Job verifies it, then tags :<YYYY-MM> and :latest).
 #  1. convert (virt-launcher image, for qemu-img): the disk -> compressed qcow2 at /disk/disk.qcow2,
 #     owned by 107 (qemu) as KubeVirt expects, packed as one gzipped layer.
 #  2. push (the Job's ose-cli image): oc image append, from scratch, with Secret @PUSH_SECRET@.
