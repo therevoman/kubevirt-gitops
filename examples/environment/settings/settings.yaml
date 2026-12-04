@@ -9,3 +9,6 @@ data:
   # Replaces "http://webserver.example.com" in each winXX/base install ISO URL. The ISOs must be
   # at <ISO_BASE_URL>/windows/<file>, with the file names from winXX/base/install-iso.yaml.
   ISO_BASE_URL: http://isos.example.org/isos
+  # Registry repository of the boot-source images (no scheme, no tag). The building environment
+  # pushes to it (windows/push), importing environments pull from it (windows/import).
+  IMAGE_REPOSITORY: registry.example.org/kubevirt-windows

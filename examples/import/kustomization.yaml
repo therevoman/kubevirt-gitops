@@ -1,0 +1,12 @@
+# Example importing environment: the Windows boot sources come from the registry that the
+# building environment pushes to (examples/environment with windows/push), instead of a build on
+# this cluster. Renders one partial HyperConverged (see windows/import). A config repository uses
+# remote paths instead, pinned to a tag:
+#   components: [<settings>, https://github.com/therevoman/kubevirt-gitops//windows/import?ref=<tag>]
+# Apply without Argo CD with server-side apply, so only this list changes:
+#   oc apply --server-side -k examples/import
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+components:
+- ../environment/settings           # ConfigMap windows-environment-settings (IMAGE_REPOSITORY)
+- ../../windows/import

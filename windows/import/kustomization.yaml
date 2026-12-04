@@ -1,0 +1,32 @@
+# Import the Windows boot sources from a registry instead of building them: for clusters that
+# use the images another environment builds and pushes (windows/push).
+#
+# It adds one DataImportCron template per Windows version to the HyperConverged resource. SSP
+# then creates a DataImportCron that imports <IMAGE_REPOSITORY>/<boot source>:latest whenever its
+# digest changes, points the DataSource (win10, win11, ...) at the newest import, and garbage
+# collects older ones. This is the same mechanism as the RHEL and Fedora boot sources.
+#
+# Include it after a Component that supplies ConfigMap windows-environment-settings:
+#
+#   data:
+#     IMAGE_REPOSITORY: quay.example.com/kubevirt-windows   # no scheme, no tag
+#
+# examples/import is a complete example. Read "Importing from a registry" in the top-level README
+# first: this owns the whole spec.dataImportCronTemplates list of the cluster's HyperConverged.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+- hyperconverged.yaml
+replacements:
+- source:
+    kind: ConfigMap
+    name: windows-environment-settings
+    fieldPath: data.IMAGE_REPOSITORY
+  targets:
+  - select:
+      kind: HyperConverged
+    options:
+      delimiter: /
+      index: 2                      # docker: / / <IMAGE_REPOSITORY> / <boot source>:latest
+    fieldPaths:
+    - spec.dataImportCronTemplates.*.spec.template.spec.source.registry.url

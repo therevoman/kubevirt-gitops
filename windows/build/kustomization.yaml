@@ -21,6 +21,7 @@ configMapGenerator:
   - config/windows-install-vm.yaml
   - config/windows-verify-vm.yaml
   - config/clone-boot-source.yaml
+  - config/push-image.yaml
   - config/autounattend.xml
   - config/post-install.ps1
   options:

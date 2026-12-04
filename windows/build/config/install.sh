@@ -17,6 +17,12 @@
 #  - the image check fails: a throwaway clone of the new disk must boot, start the guest agent and run
 #    cloudbase-init user data before the boot source is published (VERIFY=false skips the check).
 # On a failure the VM is left as it is for debugging; delete the Job and the VM to retry.
+#
+# Registry push (PUSH_REPOSITORY set, by the windows/push Component): every new build is also pushed
+# as a containerDisk image <PUSH_REPOSITORY>/<BOOT_SOURCE>:<YYYY-MM>, and :latest moves to it, so
+# other clusters import it (windows/import) instead of building. When there is no new build to make,
+# the current build is pushed if the registry doesn't have it yet. A Job named windows-<OS>-push-...
+# only pushes, even if the registry has it.
 set -u
 
 log() { echo "$(date -u +%H:%M:%S) $*"; }
@@ -41,10 +47,15 @@ VERIFY=${VERIFY:-true}                       # check the new image on a throwawa
 VERIFY_TIMEOUT_MIN=${VERIFY_TIMEOUT_MIN:-30} # clone + first boot (specialize, OOBE, cloudbase-init)
 KEEP_BUILDS=${KEEP_BUILDS:-2}                # dated builds kept for rollback, including the new one
 [[ "$KEEP_BUILDS" =~ ^[1-9][0-9]*$ ]] || { log "FAILED: KEEP_BUILDS must be 1 or more, not '$KEEP_BUILDS'"; exit 1; }
+PUSH_REPOSITORY=${PUSH_REPOSITORY:-}         # e.g. quay.example.com/kubevirt-windows; empty: no push
+# qemu-img for the push (any recent virt-launcher image has it)
+QEMU_IMG_IMAGE=${QEMU_IMG_IMAGE:-registry.redhat.io/container-native-virtualization/virt-launcher-rhel9:v4.22}
 case "${JOB_NAME:-${HOSTNAME:-}}" in
   *-rebuild-*) MODE=rebuild ;;               # CronJob windows-<OS>-rebuild
+  *-push-*) MODE=push ;;                     # oc create job --from=cronjob/windows-<OS>-rebuild windows-<OS>-push-now
   *) MODE=initial ;;                         # Job windows-<OS>-install (Argo CD PostSync hook)
 esac
+[ -w "${HOME:-/}" ] || export HOME=/tmp      # oc image keeps its cache there
 
 NAME=windows-$OS-install
 ISO_DV=$BOOT_SOURCE-install-iso
@@ -70,22 +81,86 @@ render() {  # <template> <output>: fill every build parameter, fail on any place
   block "$2" TPM "$TPM"
   block "$2" DESKTOP "$([ "$EDITION" = desktop ] && echo true || echo false)"
   block "$2" PRODUCT_KEY "$([ -n "$PRODUCT_KEY" ] && echo true || echo false)"
+  block "$2" SOURCE_BLOCK "${SOURCE_BLOCK:-false}"
+  block "$2" SOURCE_FILESYSTEM "$([ "${SOURCE_BLOCK:-false}" = true ] && echo false || echo true)"
   for v in NAME BOOT_SOURCE ISO_DV OS_ID OS_NAME WORKLOAD EDITION DRIVER_DIR IMAGE_KEY IMAGE_VALUE PRODUCT_KEY DISK_SIZE \
            WU_MAX_ROUNDS CD_SECRET VIRTIO_WIN_IMAGE TARGET_DV SOURCE_NS SOURCE_PVC \
-           VERIFY_NAME VERIFY_SECRET VERIFY_SOURCE_NS VERIFY_SOURCE_PVC; do
+           VERIFY_NAME VERIFY_SECRET VERIFY_SOURCE_NS VERIFY_SOURCE_PVC \
+           PUSH_NAME PUSH_REF PUSH_SECRET QEMU_IMG_IMAGE CLI_IMAGE; do
     subst "$2" $v "${!v:-}"
   done
   if grep -n '@[A-Z_]*@' "$2"; then log "FAILED: unfilled placeholders in $2"; exit 1; fi
 }
 
+# --- Registry push (see the header) ---
+PUSH_SECRET=windows-image-push      # dockerconfigjson with push access, in the os-images namespace
+PUSH_NAME=windows-$OS-push
+# The push Pod's oc: the Job's own image (windows-install-job.yaml); bump them together.
+CLI_IMAGE=registry.redhat.io/openshift4/ose-cli-rhel9:v4.22
+registry_auth() {  # the push Secret, for this script's own oc image calls
+  [ -s /tmp/push/.dockerconfigjson ] && return 0
+  mkdir -p /tmp/push
+  oc extract secret/$PUSH_SECRET -n $IMAGES_NS --keys=.dockerconfigjson --to=/tmp/push >/dev/null 2>&1 || {
+    log "FAILED: cannot read Secret $IMAGES_NS/$PUSH_SECRET, the credentials for pushing to $PUSH_REPOSITORY (windows/build/README.md, Registry push)"
+    exit 1; }
+}
+in_registry() { oc image info --registry-config=/tmp/push/.dockerconfigjson "$1" >/dev/null 2>&1; }
+push_image() {  # <PVC in IMAGES_NS> <tag>: push it as <PUSH_REPOSITORY>/<BOOT_SOURCE>:<tag>, then tag :latest
+  local repo=$PUSH_REPOSITORY/$BOOT_SOURCE phase="" t0
+  registry_auth
+  PUSH_REF=$repo:$2 SOURCE_PVC=$1
+  SOURCE_BLOCK=$([ "$(oc get pvc "$1" -n $IMAGES_NS -o jsonpath='{.spec.volumeMode}')" = Block ] && echo true || echo false)
+  # A Pod left by an earlier failed push is replaced
+  oc delete pod,pvc -n $IMAGES_NS -l app=$PUSH_NAME --ignore-not-found --wait=true >/dev/null
+  render push-image.yaml /tmp/push-image.yaml
+  oc apply -f /tmp/push-image.yaml >/dev/null || { log "FAILED: cannot create Pod $IMAGES_NS/$PUSH_NAME"; exit 1; }
+  log "Pushing $IMAGES_NS/$1 to $PUSH_REF (Pod $IMAGES_NS/$PUSH_NAME; 20-60 min)"
+  t0=$(date +%s)
+  until [ "$phase" = Succeeded ] || [ "$phase" = Failed ]; do
+    sleep 30; phase=$(oc get pod $PUSH_NAME -n $IMAGES_NS -o jsonpath='{.status.phase}' 2>/dev/null)
+  done
+  oc logs $PUSH_NAME -n $IMAGES_NS -c convert 2>/dev/null | sed 's/^/  push: /'
+  oc logs $PUSH_NAME -n $IMAGES_NS -c push 2>/dev/null | grep -v -i 'uploading\|^ *$' | tail -5 | sed 's/^/  push: /'
+  if [ "$phase" != Succeeded ]; then
+    log "FAILED: push of $1 to $PUSH_REF; Pod $IMAGES_NS/$PUSH_NAME is left for debugging."
+    log "  Retry: oc create job --from=cronjob/windows-$OS-rebuild windows-$OS-push-now -n $NS"
+    exit 1
+  fi
+  oc delete pod,pvc -n $IMAGES_NS -l app=$PUSH_NAME --wait=false >/dev/null
+  oc image mirror --registry-config=/tmp/push/.dockerconfigjson "$PUSH_REF" "$repo:latest" >/dev/null 2>&1 \
+    || { log "FAILED: pushed $PUSH_REF, but could not tag it $repo:latest"; exit 1; }
+  log "Pushed $PUSH_REF in $((($(date +%s) - t0) / 60)) min; $repo:latest now points to it"
+}
+push_current() {  # the newest build (or the boot source itself) unless the registry has it (MODE=push: always)
+  local src tag
+  src=$(oc get pvc -n $IMAGES_NS -l kubevirt-gitops/boot-source=$BOOT_SOURCE -o name | sed 's|.*/||' \
+    | grep -E "^$BOOT_SOURCE-[0-9]{4}-[0-9]{2}\$" | sort -r | head -1)
+  if [ -n "$src" ]; then tag=${src#"$BOOT_SOURCE"-}
+  elif oc get pvc $BOOT_SOURCE -n $IMAGES_NS >/dev/null 2>&1; then
+    # Published before dated builds existed: tag it with the month it was created
+    src=$BOOT_SOURCE; tag=$(oc get pvc $BOOT_SOURCE -n $IMAGES_NS -o jsonpath='{.metadata.creationTimestamp}' | cut -c1-7)
+  else log "No build of $BOOT_SOURCE in $IMAGES_NS; nothing to push"; return 0; fi
+  registry_auth
+  if [ $MODE != push ] && in_registry "$PUSH_REPOSITORY/$BOOT_SOURCE:$tag"; then
+    log "Registry has $PUSH_REPOSITORY/$BOOT_SOURCE:$tag ($src)"; return 0
+  fi
+  push_image "$src" "$tag"
+}
+
+if [ $MODE = push ]; then
+  [ -n "$PUSH_REPOSITORY" ] || { log "FAILED: PUSH_REPOSITORY is not set (windows/push Component)"; exit 1; }
+  push_current; exit 0
+fi
 if [ $MODE = initial ] && oc get pvc $BOOT_SOURCE -n $IMAGES_NS >/dev/null 2>&1; then
-  log "PVC $IMAGES_NS/$BOOT_SOURCE already exists; CronJob windows-$OS-rebuild refreshes it monthly. Nothing to do."
+  log "PVC $IMAGES_NS/$BOOT_SOURCE already exists; CronJob windows-$OS-rebuild refreshes it monthly. Nothing to build."
+  [ -z "$PUSH_REPOSITORY" ] || push_current
   exit 0
 fi
 if oc get pvc $BUILD_PVC -n $IMAGES_NS >/dev/null 2>&1; then
-  log "This month's build $IMAGES_NS/$BUILD_PVC already exists; delete it to build again. Nothing to do."
+  log "This month's build $IMAGES_NS/$BUILD_PVC already exists; delete it to build again. Nothing to build."
   oc get pvc $BOOT_SOURCE -n $IMAGES_NS >/dev/null 2>&1 \
     || log "PVC $IMAGES_NS/$BOOT_SOURCE is missing: publish the build by hand (windows/build/README.md, Roll back)"
+  [ -z "$PUSH_REPOSITORY" ] || push_current
   exit 0
 fi
 if oc get vm $NAME -n $NS >/dev/null 2>&1; then
@@ -309,3 +384,5 @@ oc get pvc -n $IMAGES_NS -l kubevirt-gitops/boot-source=$BOOT_SOURCE -o name | s
     done
 
 log "Done: DataSource $BOOT_SOURCE now serves $BUILD_PVC. Keep DataVolume $ISO_DV: the monthly rebuild needs it."
+# Always pushed, even over an existing tag: a build made again this month replaces it
+[ -z "$PUSH_REPOSITORY" ] || push_image $BUILD_PVC "${BUILD_PVC#"$BOOT_SOURCE"-}"
