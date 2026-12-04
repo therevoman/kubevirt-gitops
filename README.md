@@ -242,7 +242,9 @@ Apply the import with server-side apply, so only `spec.workloadSources.dataImpor
 `oc apply --server-side --force-conflicts -k <environment>` (`--force-conflicts` takes the field
 over from whoever created the empty list, usually the console or the installer). Under Argo CD,
 the manifest's annotations already ask for server-side apply, and forbid deleting or pruning the
-HyperConverged. The default `openshift-gitops` instance needs `patch` on `hyperconvergeds`; check
+HyperConverged. Give the Application the annotation
+`argocd.argoproj.io/compare-options: ServerSideDiff=true` (it has no effect on the resource), or
+Argo CD compares the partial manifest with the whole live object. The default `openshift-gitops` instance needs `patch` on `hyperconvergeds`; check
 with `oc auth can-i patch hyperconvergeds.hco.kubevirt.io -n openshift-cnv
 --as=system:serviceaccount:openshift-gitops:openshift-gitops-argocd-application-controller`.
 That list is atomic: this manifest owns all of it, so add a cluster's own custom templates to it

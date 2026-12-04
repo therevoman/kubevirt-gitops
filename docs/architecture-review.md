@@ -290,8 +290,8 @@ The plan, in order:
   - `windows/import` (Component, importing environments): a partial `HyperConverged` with one
     DataImportCron template per version (`pullMethod: node`, daily digest check, 2 imports kept),
     applied with server-side apply. SSP hands the Windows DataSources to the DataImportCrons, as
-    for the RHEL boot sources. It uses `hco.kubevirt.io/v1` (`spec.workloadSources`), served on CNV
-    4.22 and 5.0: Argo CD compares against that version, and the `v1beta1` form stayed OutOfSync.
+    for the RHEL boot sources. It uses `hco.kubevirt.io/v1` (`spec.workloadSources`), the preferred
+    version on CNV 4.22 and 5.0.
   - Chosen over pulling from snok through VirtualMachineExport, or an HTTP copy on the NAS: both
     would need custom update logic on every importing cluster, and the export also needs snok up
     and a token on each cluster.
@@ -317,3 +317,9 @@ The plan, in order:
       the stored blob.
     - A field manager that applied the `v1beta1` form cannot apply `v1` on CNV 5.0 (the version
       conversion yields null fields that fail validation); remove its `managedFields` entry first.
+    - Argo CD stayed OutOfSync on ocs after a successful sync (2026-12-04). Cause: the
+      HyperConverged operator rewrites each template with `template.metadata: {}` and
+      `template.status: {}` and takes ownership of the list, so the predicted result never matched.
+      Fix (v1.1.2): the manifest carries those fields and `retentionPolicy: None`, and the
+      Application carries `ServerSideDiff=true` (the annotation does nothing on the resource).
+      Moving to `v1` in v1.1.1 did not fix it; that diagnosis was wrong.

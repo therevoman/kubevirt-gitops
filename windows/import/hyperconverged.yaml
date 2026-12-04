@@ -7,6 +7,9 @@
 #  - schedule: a daily digest check (UTC). A new import only happens when :latest moved.
 #  - importsToKeep 2: the newest import is the boot source; the one before stays for rollback.
 #  - storage: the version's DISK_SIZE; the templates clone this size.
+#  - retentionPolicy, template.metadata and template.status only repeat what the API and the
+#    HyperConverged operator write back into each template. Without them Argo CD's predicted
+#    result never matches the live object, and the Application stays OutOfSync.
 # The list is atomic: whoever applies it owns all of it. A cluster that has its own custom
 # templates must add them to this list (a patch in its environment), or they are removed.
 # v1 is the version Argo CD compares against (the cluster's preferred one, on CNV 4.22 and 5.0); in
@@ -19,7 +22,6 @@ metadata:
   annotations:
     # Never delete or prune the cluster's HyperConverged, whatever happens to the Application
     argocd.argoproj.io/sync-options: Delete=false,Prune=false,ServerSideApply=true
-    argocd.argoproj.io/compare-options: ServerSideDiff=true
 spec:
   workloadSources:
     dataImportCronTemplates:
@@ -32,7 +34,10 @@ spec:
         schedule: "0 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
@@ -51,7 +56,10 @@ spec:
         schedule: "10 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
@@ -70,7 +78,10 @@ spec:
         schedule: "20 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
@@ -89,7 +100,10 @@ spec:
         schedule: "30 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
@@ -108,7 +122,10 @@ spec:
         schedule: "40 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
@@ -127,7 +144,10 @@ spec:
         schedule: "50 4 * * *"
         garbageCollect: Outdated
         importsToKeep: 2
+        retentionPolicy: None
         template:
+          metadata: {}
+          status: {}
           spec:
             source:
               registry:
