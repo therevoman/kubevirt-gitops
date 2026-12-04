@@ -290,7 +290,8 @@ The plan, in order:
   - `windows/import` (Component, importing environments): a partial `HyperConverged` with one
     DataImportCron template per version (`pullMethod: node`, daily digest check, 2 imports kept),
     applied with server-side apply. SSP hands the Windows DataSources to the DataImportCrons, as
-    for the RHEL boot sources. `v1beta1` keeps it working on CNV 4.22 and 5.0.
+    for the RHEL boot sources. It uses `hco.kubevirt.io/v1` (`spec.workloadSources`), served on CNV
+    4.22 and 5.0: Argo CD compares against that version, and the `v1beta1` form stayed OutOfSync.
   - Chosen over pulling from snok through VirtualMachineExport, or an HTTP copy on the NAS: both
     would need custom update logic on every importing cluster, and the export also needs snok up
     and a token on each cluster.
@@ -314,3 +315,5 @@ The plan, in order:
     - One upload was stored corrupt by the registry (blob digest mismatch, pulls failed with
       "invalid deflate data"); `windows-<v>-push-now` pushed it again. The push does not verify
       the stored blob.
+    - A field manager that applied the `v1beta1` form cannot apply `v1` on CNV 5.0 (the version
+      conversion yields null fields that fail validation); remove its `managedFields` entry first.

@@ -84,7 +84,7 @@ for o in sorted(glob.glob('examples/environment/overlays/*')):
         if env.get('PUSH_REPOSITORY') != repo: print(f"FAIL: {o}: {d['kind']} PUSH_REPOSITORY is {env.get('PUSH_REPOSITORY')}, not {repo}"); bad = 1
         else: pushes += 1
 hco = [d for d in run('examples/import') if d['kind'] == 'HyperConverged']
-dicts = {t['spec']['managedDataSource']: t for t in hco[0]['spec']['dataImportCronTemplates']} if hco else {}
+dicts = {t['spec']['managedDataSource']: t for t in hco[0]['spec']['workloadSources']['dataImportCronTemplates']} if hco else {}
 for env in sorted(glob.glob('win*/base/os.env')):
     kv = dict(l.split('=', 1) for l in open(env).read().splitlines() if l and not l.startswith('#'))
     b = kv['BOOT_SOURCE']; t = dicts.pop(b, None)
@@ -94,7 +94,7 @@ for env in sorted(glob.glob('win*/base/os.env')):
     if ts['storage']['resources']['requests']['storage'] != kv['DISK_SIZE']: print(f'FAIL: windows/import: {b} storage is not DISK_SIZE {kv["DISK_SIZE"]}'); bad = 1
     if ts['source']['registry']['url'] != f'docker://{repo}/{b}:latest': print(f"FAIL: windows/import: {b} url {ts['source']['registry']['url']}"); bad = 1
 for b in dicts: print(f'FAIL: windows/import: template for {b}, which has no winXX/base'); bad = 1
-print(f'{pushes} Jobs/CronJobs push to IMAGE_REPOSITORY; {len(hco and hco[0]["spec"]["dataImportCronTemplates"])} DataImportCron templates import from it')
+print(f'{pushes} Jobs/CronJobs push to IMAGE_REPOSITORY; {len(hco and hco[0]["spec"]["workloadSources"]["dataImportCronTemplates"])} DataImportCron templates import from it')
 sys.exit(bad)
 PY
 
