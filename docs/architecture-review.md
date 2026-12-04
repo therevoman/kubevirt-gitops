@@ -313,8 +313,8 @@ The plan, in order:
     - SSP skips a version whose DataSource is already backed by an existing PVC of the same name
       (ocs: old `win2k19` and `win2k22`); delete that PVC to switch the version to the import.
     - One upload was stored corrupt by the registry (blob digest mismatch, pulls failed with
-      "invalid deflate data"); `windows-<v>-push-now` pushed it again. The push does not verify
-      the stored blob.
+      "invalid deflate data"); `windows-<v>-push-now` pushed it again. Since v1.2.0 the Job
+      verifies the stored blobs (`verify-image.py`) before it moves `:<YYYY-MM>` and `:latest`.
     - A field manager that applied the `v1beta1` form cannot apply `v1` on CNV 5.0 (the version
       conversion yields null fields that fail validation); remove its `managedFields` entry first.
     - Argo CD stayed OutOfSync on ocs after a successful sync (2026-12-04). Cause: the

@@ -5,7 +5,8 @@
 #  3. the example environment: ISO URLs, registry push (windows/push) and import (windows/import)
 #  4. the Windows build templates render for every winXX/base/os.env: valid XML/YAML, no
 #     placeholders left
-#  5. shellcheck on the build script (skipped if shellcheck is not installed)
+#  5. shellcheck on the build script (skipped if shellcheck is not installed); the image verifier
+#     compiles and is in the scripts ConfigMap
 # Needs bash, python3 with PyYAML, and kustomize (or oc/kubectl; set KUSTOMIZE to override).
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -149,6 +150,11 @@ echo "== shellcheck"
 if command -v shellcheck >/dev/null; then
   shellcheck -S warning -e SC2034 $B/install.sh hack/validate.sh || fail=1
 else echo "shellcheck not installed; skipped"; fi
+
+echo "== verify-image.py"
+python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" $B/verify-image.py || { echo "ERROR: $B/verify-image.py does not parse"; fail=1; }
+$KUSTOMIZE examples/environment/overlays/win11 | grep -q '^  verify-image.py: ' \
+  && echo "verify-image.py is in the scripts ConfigMap" || { echo "ERROR: verify-image.py is not in the scripts ConfigMap"; fail=1; }
 
 [ $fail = 0 ] && echo "ALL CHECKS PASSED" || echo "CHECKS FAILED"
 exit $fail

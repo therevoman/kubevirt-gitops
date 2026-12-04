@@ -131,7 +131,7 @@ With the `windows/push` Component (an environment setting `IMAGE_REPOSITORY`, se
 [Build once, import everywhere](../../README.md#build-once-import-everywhere)), `install.sh` also
 pushes builds to `<IMAGE_REPOSITORY>/<BOOT_SOURCE>`:
 
-- **A new build** is pushed as `:<YYYY-MM>` once it is published, over an existing tag of that
+- **A new build** is pushed, verified and tagged `:<YYYY-MM>` once it is published, over an existing tag of that
   month, and `:latest` moves to it.
 - **No new build** (the Job finds the boot source, or the CronJob finds this month's build): the
   newest dated build is pushed if the registry doesn't have its tag. A boot source published
@@ -148,8 +148,13 @@ build PVCs (`push-image.yaml`):
    packs it as one gzipped layer, on a scratch PVC of `DISK_SIZE`.
 2. `push` (the Job's ose-cli image) creates the image from scratch with `oc image append`.
 
-The Job then tags `:latest` with `oc image mirror`, deletes the Pod and the scratch PVC, and logs
-the time. A failed push fails the Job (the boot source on this cluster is already published) and
+The Pod pushes to the tag `:candidate`. The Job then deletes the Pod and the scratch PVC and
+verifies the image as the registry stores it: `verify-image.py` downloads every blob and compares
+its sha256 and size with the manifest (a full download, about 2 minutes per 5 GiB). A registry
+can accept an upload and still store it damaged, and importing clusters then fail to pull it.
+Only after that does the Job tag `:<YYYY-MM>` and `:latest` with `oc image mirror` and log the
+time, so neither tag ever points at an unverified image. A failed verification fails the Job and
+leaves both tags where they were; push again with the `-push-now` Job above. A failed push fails the Job (the boot source on this cluster is already published) and
 leaves the Pod and the scratch PVC for debugging; the next push replaces them.
 
 Credentials: a robot account with write access to the repository, as Secret `windows-image-push`
